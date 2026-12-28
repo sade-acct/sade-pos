@@ -2454,6 +2454,10 @@ function renderLiveSales(el, editable){
   const _res = cashierResolver();
   const activeCashiers = new Set(sales.map(s=>_res.key(s.cashierId, s.cashierName, s.timestamp))).size;
   const couponsUsedToday = sales.filter(s=>s.couponCode && s.discountAmt>0);
+  // Show EVERY sale of today (first sale to last), no cap. Default newest first; the button flips the order.
+  const chrono = sales.slice().sort((a,b)=> new Date(a.timestamp) - new Date(b.timestamp));
+  const oldestFirst = !!state.liveOldestFirst;
+  const ordered = oldestFirst ? chrono : chrono.slice().reverse();
   el.innerHTML = `
     <div class="stat-grid">
       <div class="stat"><div class="label">Today's revenue</div><div class="value">${money(total)}</div></div>
@@ -2466,11 +2470,17 @@ function renderLiveSales(el, editable){
       <div class="stat"><div class="label">System status</div><div class="value" style="font-size:16px; color:${state.db.meta.appActive?'var(--ok)':'var(--err)'};">${state.db.meta.appActive?'Active':'Deactivated'}</div></div>
     </div>
     <div class="card">
-      <h3 style="margin-bottom:12px; font-size:15px;">Recent transactions</h3>
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px;">
+        <div>
+          <h3 style="font-size:15px;">Today's transactions (${count})</h3>
+          ${count ? `<div style="font-size:12px; color:var(--crema-dim); margin-top:2px;">First sale ${new Date(chrono[0].timestamp).toLocaleTimeString()} · Last sale ${new Date(chrono[chrono.length-1].timestamp).toLocaleTimeString()}</div>` : ""}
+        </div>
+        <button class="btn btn-outline" id="liveOrderBtn" type="button">${oldestFirst ? "Showing oldest first" : "Showing newest first"}</button>
+      </div>
       <table>
         <thead><tr><th>Time</th><th>Cashier</th><th>Items</th><th>Pay</th><th>Coupon</th><th style="text-align:right;">Total</th></tr></thead>
         <tbody>
-          ${sales.slice().reverse().slice(0,40).map(s=>`
+          ${ordered.map(s=>`
             <tr>
               <td class="mono">${new Date(s.timestamp).toLocaleTimeString()}</td>
               <td>${esc(_res.name(_res.key(s.cashierId, s.cashierName, s.timestamp)))}</td>
@@ -2482,6 +2492,8 @@ function renderLiveSales(el, editable){
         </tbody>
       </table>
     </div>`;
+  const ob = el.querySelector("#liveOrderBtn");
+  if(ob) ob.onclick = ()=>{ state.liveOldestFirst = !state.liveOldestFirst; renderLiveSales(el, editable); };
 }
 
 /* One report per day. It is built from ALL sales of that date, so every cashier is included — even one
