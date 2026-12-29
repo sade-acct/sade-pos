@@ -464,7 +464,9 @@ const $ = sel => document.querySelector(sel);
 const app = () => document.getElementById("app");
 const uid = () => crypto.randomUUID();
 const nowIso = () => new Date().toISOString();
-const todayStr = () => new Date().toISOString().slice(0,10);
+/* A "day" starts and ends at LOCAL midnight (the device's system clock / time zone), not UTC. */
+const localDateStr = d => d.getFullYear() + "-" + String(d.getMonth()+1).padStart(2,"0") + "-" + String(d.getDate()).padStart(2,"0");
+const todayStr = () => localDateStr(new Date());
 function esc(s){ return String(s==null?"":s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function pad2(n){ return String(n).padStart(2,"0"); }
 /* dd/mm/yyyy — accepts an ISO timestamp, a Date, or a "yyyy-mm-dd" string */
@@ -1009,6 +1011,7 @@ async function pullFromDrive(silent){
   try{
     const remote = await driveReadFile(state.dbFileId);
     state.db = migrateDb(mergeDb(state.db, remote));
+    try{ if(state.currentUser) autoCloseMissedDays() && (pushToDrive(), 0); }catch(e){ console.warn("auto-close failed", e); }
     state.lastSyncAt = nowIso();
     state.syncError = null;
     applyTheme();
@@ -2546,7 +2549,7 @@ function dailyReportFor(date, closes){
     const c = latest[k];
     if(per[k]){ per[k].closedAt = c.closedAt; return; }
     const b = c.breakdown || {};
-    per[k] = { key:k, name:c.cashierName, start:c.closedAt, transactionCount:c.transactionCount||0, cash:b.cash||0, card:b.card||0,
+    per[k] = { key:k, name:c.cashierName, start:(c.startedAt || c.closedAt), transactionCount:c.transactionCount||0, cash:b.cash||0, card:b.card||0,
                total:c.totalSales||0, couponsUsed:b.couponsUsed||[], couponsDiscountTotal:b.couponsDiscountTotal||0,
                byProduct:{ ...(b.byProduct||{}) }, byProductValue:{ ...(b.byProductValue||{}) }, closedAt:c.closedAt };
   });
@@ -2562,6 +2565,59 @@ function dailyReportFor(date, closes){
   });
   return r;
 }
+/* ---- Automatic day close ----
+   If nobody pressed "Close day" for a finished day, the app closes it by itself: every cashier who sold something OR
+   signed in on that date (even with no sales) gets a close record stamped at the end of that day. The record has a fixed
+   id, so several devices doing it at once never create duplicates. It only looks back a few days (so a report that the
+   developer deliberately deleted long ago is not brought back). */
+const AUTO_CLOSE_LOOKBACK_DAYS = 3;
+function autoCloseMissedDays(){
+  const db = state.db;
+  if(!db || !Array.isArray(db.sales)) return false;
+  db.dayCloses = db.dayCloses || [];
+  const res = cashierResolver(), today = todayStr(), minDate = addDaysStr(today, -AUTO_CLOSE_LOOKBACK_DAYS);
+  const info = {};   // date -> cashier key -> { id, name, sales, first }
+  const slot = (date, key, id, name, ts)=>{
+    const d = info[date] = info[date] || {};
+    const x = d[key] = d[key] || { id, name, sales:[], first:ts };
+    if(ts && (!x.first || ts < x.first)) x.first = ts;
+    return x;
+  };
+  db.sales.forEach(x=>{ if(x.date && x.date < today && x.date >= minDate) slot(x.date, res.key(x.cashierId, x.cashierName, x.timestamp), x.cashierId, x.cashierName, x.timestamp).sales.push(x); });
+  (db.shifts||[]).forEach(sh=>{ if(sh.date && sh.date < today && sh.date >= minDate) slot(sh.date, res.key(sh.userId, sh.userName, sh.loginAt), sh.userId, sh.userName, sh.loginAt); });
+  const closed = {};
+  db.dayCloses.forEach(c=>{ (closed[c.date] = closed[c.date] || new Set()).add(res.key(c.cashierId, c.cashierName, c.closedAt)); });
+  let added = 0;
+  Object.keys(info).sort().forEach(date=>{
+    Object.entries(info[date]).forEach(([key, x])=>{
+      if(closed[date] && closed[date].has(key)) return;
+      let cash = 0, card = 0, total = 0, disc = 0;
+      const byProduct = {}, byProductValue = {}, couponsUsed = [];
+      x.sales.forEach(sl=>{
+        total += sl.total || 0;
+        if(sl.payment==="cash") cash += sl.total || 0; else if(sl.payment==="card") card += sl.total || 0;
+        if(sl.couponCode && sl.discountAmt>0){ couponsUsed.push({ code:sl.couponCode, percent:sl.discountPercent, discountAmt:sl.discountAmt }); disc += sl.discountAmt; }
+        (sl.items||[]).forEach(i=>{ byProduct[i.name] = (byProduct[i.name]||0) + i.qty; byProductValue[i.name] = (byProductValue[i.name]||0) + i.price * i.qty; });
+      });
+      db.dayCloses.push({
+        id: "auto-" + date + "-" + key, auto: true, cashierId: x.id, cashierName: res.name(key), date,
+        totalSales: total, transactionCount: x.sales.length,
+        breakdown: { cash, card, byProduct, byProductValue, couponsUsed, couponsDiscountTotal: disc },
+        startedAt: x.first || null, closedAt: new Date(+date.slice(0,4), +date.slice(5,7)-1, +date.slice(8,10), 23, 59, 59).toISOString()
+      });
+      added++;
+    });
+  });
+  if(added) db.dayCloses = dedupeDayCloses(db.dayCloses);
+  return added > 0;
+}
+function runAutoClose(){
+  try{
+    if(autoCloseMissedDays()){ saveLocalCache(); pushToDrive(); renderIfLive(); }
+  }catch(e){ console.warn("auto-close failed", e); }
+}
+setInterval(()=>{ if(state.db && state.currentUser) runAutoClose(); }, 60000);
+
 /* Every date that has sales gets a row — not only the dates where a cashier pressed "Close day".
    status: "closed" (a cashier closed the day), "unclosed" (past day nobody closed), "live" (today, still running:
    the row shows everything sold up to now). */
@@ -2574,6 +2630,7 @@ function buildDailyReports(){
   return Object.keys(byDate).sort().reverse().map(date=>{
     const r = dailyReportFor(date, byDate[date]);
     r.hasClose = hasClose.has(date);
+    r.autoClosed = (byDate[date]||[]).length > 0 && byDate[date].every(c=>c.auto);
     r.status = date===today ? "live" : (r.hasClose ? "closed" : "unclosed");
     return r;
   });
@@ -2582,6 +2639,7 @@ function nowHM(){ return new Date().toLocaleTimeString([], { hour:"2-digit", min
 function dayStatusHtml(r){
   if(r.status==="live") return `<div class="inv-sub" style="color:var(--ok);">● Today · in progress, up to ${nowHM()}</div>`;
   if(r.status==="unclosed") return `<div class="inv-sub">Day not closed</div>`;
+  if(r.autoClosed) return `<div class="inv-sub">Closed automatically at day end</div>`;
   return "";
 }
 
@@ -2702,7 +2760,7 @@ function exportDayClosesExcel(){
   const days = buildDailyReports();
   const daily = days.map(r=>({
     Date: fmtDate(r.date),
-    Status: r.status==="live" ? "In progress (up to "+nowHM()+")" : (r.status==="closed" ? "Closed" : "Not closed"),
+    Status: r.status==="live" ? "In progress (up to "+nowHM()+")" : (r.status==="closed" ? (r.autoClosed ? "Closed automatically" : "Closed") : "Not closed"),
     Cashiers: r.cashiers.join(", "),
     Transactions: r.transactionCount,
     Cash: r.cash, Card: r.card,
@@ -3930,7 +3988,7 @@ function canSeeShifts(){
 function startShift(user){
   if(!user || user.role!=="cashier") return;
   const now = nowIso();
-  const rec = { id: uid(), userId: user.id, userName: user.name || user.username, date: now.slice(0,10),
+  const rec = { id: uid(), userId: user.id, userName: user.name || user.username, date: todayStr(),
                 loginAt: now, logoutAt: null, lastSeenAt: now, updatedAt: now };
   state.db.shifts.push(rec);
   state.shiftId = rec.id;
@@ -3955,7 +4013,7 @@ function shiftSalesIndex(){
 /* adds the end time, hours, sales count and sales total to each shift */
 function computeShifts(list, nowMs){
   nowMs = nowMs || Date.now();
-  const today = new Date(nowMs).toISOString().slice(0,10);   // a shift with no sign-out stays "in now" for the rest of its day
+  const today = localDateStr(new Date(nowMs));   // a shift with no sign-out stays "in now" for the rest of its day
   const idx = shiftSalesIndex(), all = state.db.shifts;
   return list.slice().sort((a,b)=>String(a.loginAt).localeCompare(String(b.loginAt))).map(sh=>{
     const login = new Date(sh.loginAt).getTime();
