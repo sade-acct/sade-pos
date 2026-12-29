@@ -2117,6 +2117,10 @@ function analyticsRange(st){
   if(st.preset==="week") return [addDaysStr(t,-6), t];
   if(st.preset==="month") return [t.slice(0,8)+"01", t];
   if(st.preset==="custom") return [st.from <= st.to ? st.from : st.to, st.from <= st.to ? st.to : st.from];
+  if(st.preset==="all"){   // from the very first sale up to today
+    const ds = (state.db.sales||[]).map(s=>s.date).filter(Boolean).sort();
+    return [ds.length ? ds[0] : t, t];
+  }
   return [t, t];
 }
 function computeAnalytics(from, to){
@@ -2216,7 +2220,7 @@ function renderAnalyticsPanel(el, isDev){
       <div class="inline-row no-print" style="margin-bottom:16px;">
         <div class="field"><label>Period</label>
           <select id="anPreset">
-            ${[["today","Today"],["yesterday","Yesterday"],["week","Last 7 days"],["month","This month"],["custom","Choose dates"]].map(([v,l])=>`<option value="${v}" ${st.preset===v?"selected":""}>${l}</option>`).join("")}
+            ${[["today","Today"],["yesterday","Yesterday"],["week","Last 7 days"],["month","This month"],["all","All sales (first sale to today)"],["custom","Choose dates"]].map(([v,l])=>`<option value="${v}" ${st.preset===v?"selected":""}>${l}</option>`).join("")}
           </select>
         </div>
         ${st.preset==="custom" ? `
@@ -2376,6 +2380,21 @@ function renderAnalyticsPanel(el, isDev){
     ws["!cols"] = [{ wch:34 }, { wch:30 }, { wch:14 }, { wch:14 }, { wch:14 }];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Sales report");
+    // Second sheet: EVERY single sale of the chosen period, one row each (first sale to last)
+    const _r2 = cashierResolver();
+    const optTxt = i => (i.options||[]).map(o=>(o.choices||[]).map(c=>c.label).join(", ")).filter(Boolean).join(" · ");
+    const itemText = i => i.qty + "× " + i.name + (optTxt(i) ? " (" + optTxt(i) + ")" : "");
+    const txRows = [["Date", "Time", "Receipt No.", "Cashier", "Items", "Payment", "Coupon", "Coupon discount", "Staff discount", "Total"]];
+    a.sales.slice().sort((x,y)=> new Date(x.timestamp) - new Date(y.timestamp)).forEach(s=>{
+      const d = new Date(s.timestamp);
+      txRows.push([ fmtDate(s.date), pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()), s.receiptNumber || "",
+        _r2.name(_r2.key(s.cashierId, s.cashierName, s.timestamp)), (s.items||[]).map(itemText).join(", "),
+        payLabel(s.payment || "other"), s.couponCode || "", s.discountAmt || 0, s.staffDiscountAmt || 0, s.total || 0 ]);
+    });
+    txRows.push(["Total", "", "", "", n + " sales", "", "", a.sales.reduce((t,x)=>t+(x.discountAmt||0),0), a.sales.reduce((t,x)=>t+(x.staffDiscountAmt||0),0), a.revenue]);
+    const ws2 = XLSX.utils.aoa_to_sheet(txRows);
+    ws2["!cols"] = [{ wch:12 }, { wch:10 }, { wch:11 }, { wch:16 }, { wch:70 }, { wch:9 }, { wch:10 }, { wch:15 }, { wch:14 }, { wch:11 }];
+    XLSX.utils.book_append_sheet(wb, ws2, "All transactions");
     XLSX.writeFile(wb, "sade-sales-report-" + from + (from===to ? "" : "_to_" + to) + ".xlsx");
   };
 }
