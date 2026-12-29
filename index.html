@@ -2398,6 +2398,18 @@ function renderAnalyticsPanel(el, isDev){
     const ws2 = XLSX.utils.aoa_to_sheet(txRows);
     ws2["!cols"] = [{ wch:12 }, { wch:10 }, { wch:11 }, { wch:16 }, { wch:70 }, { wch:9 }, { wch:10 }, { wch:15 }, { wch:14 }, { wch:11 }];
     XLSX.utils.book_append_sheet(wb, ws2, "All transactions");
+    // Third sheet: item by item — one row per product line of every sale
+    const itRows = [["Date", "Time", "Receipt No.", "Cashier", "Item", "Options", "Qty", "Unit price", "Line total", "Payment"]];
+    a.sales.slice().sort((x,y)=> new Date(x.timestamp) - new Date(y.timestamp)).forEach(s=>{
+      const d = new Date(s.timestamp);
+      (s.items||[]).forEach(i=>{
+        itRows.push([ fmtDate(s.date), pad2(d.getHours()) + ":" + pad2(d.getMinutes()) + ":" + pad2(d.getSeconds()), s.receiptNumber || "",
+          _r2.name(_r2.key(s.cashierId, s.cashierName, s.timestamp)), i.name, optTxt(i), i.qty, i.price, i.price * i.qty, payLabel(s.payment || "other") ]);
+      });
+    });
+    const ws3 = XLSX.utils.aoa_to_sheet(itRows);
+    ws3["!cols"] = [{ wch:12 }, { wch:10 }, { wch:11 }, { wch:16 }, { wch:26 }, { wch:30 }, { wch:6 }, { wch:11 }, { wch:11 }, { wch:9 }];
+    XLSX.utils.book_append_sheet(wb, ws3, "Items sold (line by line)");
     XLSX.writeFile(wb, "sade-sales-report-" + from + (from===to ? "" : "_to_" + to) + ".xlsx");
   };
 }
