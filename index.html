@@ -2543,10 +2543,27 @@ function dailyReportFor(date, closes){
   });
   return r;
 }
+/* Every date that has sales gets a row — not only the dates where a cashier pressed "Close day".
+   status: "closed" (a cashier closed the day), "unclosed" (past day nobody closed), "live" (today, still running:
+   the row shows everything sold up to now). */
 function buildDailyReports(){
   const byDate = {};
   (state.db.dayCloses||[]).forEach(c=>{ (byDate[c.date] = byDate[c.date] || []).push(c); });
-  return Object.keys(byDate).sort().reverse().map(date=>dailyReportFor(date, byDate[date]));
+  const hasClose = new Set(Object.keys(byDate));
+  (state.db.sales||[]).forEach(s=>{ if(s.date && !byDate[s.date]) byDate[s.date] = []; });
+  const today = todayStr();
+  return Object.keys(byDate).sort().reverse().map(date=>{
+    const r = dailyReportFor(date, byDate[date]);
+    r.hasClose = hasClose.has(date);
+    r.status = date===today ? "live" : (r.hasClose ? "closed" : "unclosed");
+    return r;
+  });
+}
+function nowHM(){ return new Date().toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" }); }
+function dayStatusHtml(r){
+  if(r.status==="live") return `<div class="inv-sub" style="color:var(--ok);">● Today · in progress, up to ${nowHM()}</div>`;
+  if(r.status==="unclosed") return `<div class="inv-sub">Day not closed</div>`;
+  return "";
 }
 
 function printDailyReport(r){
@@ -2554,6 +2571,7 @@ function printDailyReport(r){
   const perCashier = r.rows.map(c=>`<div class="rline"><span>${esc(c.name)} (${c.transactionCount})</span><span>${money(c.total)}</span></div>${shiftTx[c.key] ? `<div class="rsub">${esc(shiftTx[c.key].text)}</div>` : ""}`).join("");
   const rows = `
     <div class="rline"><span>Date</span><span>${fmtDate(r.date)}</span></div>
+    ${r.status==="live" ? `<div class="rline"><span>Status</span><span>In progress, up to ${nowHM()}</span></div>` : (r.status==="unclosed" ? `<div class="rline"><span>Status</span><span>Day not closed</span></div>` : "")}
     <div class="rline"><span>Cashiers</span><span>${r.rows.length}</span></div>
     ${perCashier}
     <hr/>
@@ -2573,7 +2591,7 @@ function renderReportsList(el, editable){
   el.innerHTML = `
     <div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <h3 style="font-size:15px;">Day-close reports (one per day, all cashiers combined)</h3>
+        <h3 style="font-size:15px;">Day reports (one per day, all cashiers combined)</h3>
         <button class="btn btn-outline" id="exportDayClosesBtn">⬇️ Export to Excel</button>
       </div>
       <table>
@@ -2581,15 +2599,15 @@ function renderReportsList(el, editable){
         <tbody>
           ${days.map(r=>`
             <tr>
-              <td class="mono">${fmtDate(r.date)}</td>
+              <td class="mono">${fmtDate(r.date)}${dayStatusHtml(r)}</td>
               <td>${cashiersCellHtml(r)}</td>
               <td>${r.transactionCount}</td>
               <td>${money(r.cash)}</td>
               <td>${money(r.card)}</td>
               <td>${r.couponsUsed.length ? `${r.couponsUsed.length} (−${money(r.couponsDiscountTotal)})` : "—"}</td>
               <td style="text-align:right;">${money(r.total)}</td>
-              <td><a class="link" data-print="${r.date}">Print</a>${editable?` · <a class="link" data-delete="${r.date}" style="color:var(--err);">Delete</a>`:""}</td>
-            </tr>`).join("") || `<tr><td colspan="8" style="text-align:center; color:var(--crema-dim); padding:24px;">No day-close reports yet.</td></tr>`}
+              <td><a class="link" data-print="${r.date}">Print</a>${editable && r.hasClose ? ` · <a class="link" data-delete="${r.date}" style="color:var(--err);">Delete</a>`:""}</td>
+            </tr>`).join("") || `<tr><td colspan="8" style="text-align:center; color:var(--crema-dim); padding:24px;">No sales yet.</td></tr>`}
         </tbody>
       </table>
     </div>`;
@@ -2665,6 +2683,7 @@ function exportDayClosesExcel(){
   const days = buildDailyReports();
   const daily = days.map(r=>({
     Date: fmtDate(r.date),
+    Status: r.status==="live" ? "In progress (up to "+nowHM()+")" : (r.status==="closed" ? "Closed" : "Not closed"),
     Cashiers: r.cashiers.join(", "),
     Transactions: r.transactionCount,
     Cash: r.cash, Card: r.card,
